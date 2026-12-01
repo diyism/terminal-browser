@@ -20,6 +20,18 @@
 
     指定代理及user data dir:
     $ TERMINAL_BROWSER_APPDATA="$PWD" graftcp --enable-dns --socks5 127.0.0.1:7897 terminal-browser open https://idx.google.com
+    因为启动terminal-browser进程时如果已经有一个进程了, 会忽略TERMINAL_BROWSER_APPDATA而继承前一个正在运行的user dir,
+    所以需要搞个termb命令自动解决这个问题:
+    $ cat /usr/bin/termb
+    #!/bin/bash
+    # /usr/bin/termb
+    hash=$(printf '%s' "$PWD" | md5sum | cut -c1-16)
+    runtime_dir="/tmp/termb-runtime-$hash"
+    mkdir -p -m 700 "$runtime_dir"
+    
+    export TERMINAL_BROWSER_APPDATA="$PWD"
+    export XDG_RUNTIME_DIR="$runtime_dir"
+    exec /home/malcolm/.local/share/terminal-browser/app/bin/terminal-browser "$@"
 
 ==================================================================
     

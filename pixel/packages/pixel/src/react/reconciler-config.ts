@@ -14,10 +14,19 @@ export interface ClickEvent {
   offset?: number;
 }
 
+export interface ContextMenuEvent {
+  x: number;
+  y: number;
+}
+
 export interface ScrollEvent {
   offset: number;
   max: number;
+  offsetX: number;
+  maxX: number;
 }
+
+export type ScrollAxis = "x" | "y";
 
 export interface EventMods {
   shift: boolean;
@@ -81,7 +90,10 @@ export interface BoxProps {
   hidden?: boolean;
   onClick?: (event: ClickEvent) => void;
   onClickOutside?: (event: ClickEvent) => void;
+  onContextMenu?: (event: ContextMenuEvent) => void;
+  modal?: boolean;
   onScroll?: (event: ScrollEvent) => void;
+  onStick?: (stuck: boolean) => void;
   onWheel?: (event: WheelEvent) => void;
   onPointer?: (event: PointerEvent) => void;
   onMouseEnter?: () => void;
@@ -108,6 +120,7 @@ export interface PathProps {
   d: string;
   stroke: ShapeStroke;
   viewBox?: number;
+  glyph?: string;
   onClick?: (event: ClickEvent) => void;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
@@ -123,6 +136,7 @@ export interface TextSpan {
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
+  link?: string;
 }
 
 export interface TextProps {
@@ -162,12 +176,19 @@ export interface CaretInfo {
   h: number;
 }
 
+export interface InputLine {
+  start: number;
+  end: number;
+}
+
 export type ChangeSource = "type" | "paste" | "edit";
 
 export interface ChangeInfo extends CaretInfo {
   source: ChangeSource;
   marks: MarkRef[];
 }
+
+export type CaretShape = "bar" | "block" | "underscore";
 
 export interface InputGutter {
   color: Color;
@@ -183,6 +204,7 @@ export interface InputProps {
   renderMark?: (id: number) => React.ReactNode;
   serializeMark?: (id: number) => string | undefined;
   caretColor?: Style["color"];
+  caretShape?: CaretShape;
   selectionColor?: Style["color"];
   autoFocus?: boolean;
   spans?: TextSpan[];
@@ -190,6 +212,7 @@ export interface InputProps {
   activeLine?: Color;
   onChange?: (text: string, change: ChangeInfo) => void;
   onCaret?: (caret: CaretInfo) => void;
+  onLines?: (lines: InputLine[]) => void;
   onSubmit?: (text: string, marks: MarkRef[]) => void;
   onPasteImage?: (image: PastedImage) => void;
 }
@@ -212,6 +235,7 @@ export interface ImageProps {
   style?: Style;
   id?: string;
   src: string;
+  glyph?: string;
   onClick?: (event: ClickEvent) => void;
   placeholder?: React.ReactNode;
   error?: React.ReactNode;
@@ -268,8 +292,8 @@ export class Bridge {
   private nextId = 1;
   private seq = 0;
 
-  constructor(tty?: string, wrapper?: string, sessionEnv?: NodeJS.ProcessEnv, host?: HostOptions) {
-    this.engine = createNativeEngine(tty, wrapper, sessionEnv, host);
+  constructor(engine: NativeEngine) {
+    this.engine = engine;
     if (!defaultBridge) defaultBridge = this;
   }
 
@@ -301,7 +325,7 @@ export class Bridge {
 let defaultBridge: Bridge | null = null;
 
 export function getBridge(wrapper?: string): Bridge {
-  if (!defaultBridge) defaultBridge = new Bridge(undefined, wrapper);
+  if (!defaultBridge) defaultBridge = new Bridge(createNativeEngine(undefined, wrapper));
   return defaultBridge;
 }
 
@@ -338,10 +362,13 @@ function serializeProps(
     hidden: hidden || !!props.hidden,
     contentHeight: props.contentHeight,
     scrollEvents: !!props.onScroll,
+    stickEvents: !!props.onStick,
     wheelEvents: !!props.onWheel,
     pointerEvents: !!props.onPointer,
     hoverEvents: !!(props.onMouseEnter || props.onMouseLeave),
     outsideClickEvents: !!props.onClickOutside,
+    contextMenuEvents: !!props.onContextMenu,
+    modal: !!props.modal,
     dragEvents: !!props.onDrag,
     selectionEvents: !!props.onSelection,
     moveEvents: !!props.onMouseMove,
@@ -359,12 +386,14 @@ function serializeProps(
       italic: s.italic,
       underline: s.underline,
       strikethrough: s.strikethrough,
+      link: s.link,
     }));
   }
   if (type === "shape-path" && props.stroke) {
     base.shape = {
       d: props.d ?? "",
       viewBox: props.viewBox,
+      glyph: props.glyph,
       stroke: {
         width: props.stroke.width,
         color: parseColor(props.stroke.color),
@@ -382,6 +411,7 @@ function serializeProps(
     base.image = {
       src: props.src ?? "",
       confirmedEqualTo: props.advanced?.confirmedEqualTo,
+      glyph: props.glyph,
     };
   } else if (type === "input") {
     const valueChanged = !prevProps || props.value !== prevProps.value;
@@ -390,9 +420,11 @@ function serializeProps(
       value: valueChanged ? props.value : undefined,
       marks: props.defaultMarks,
       caretColor: parseColor(props.caretColor),
+      caretShape: props.caretShape,
       selectionColor: parseColor(props.selectionColor),
       autoFocus: !!props.autoFocus,
       submit: !!props.onSubmit,
+      lines: !!props.onLines,
       gutter: props.gutter && {
         color: parseColor(props.gutter.color),
         activeColor: parseColor(props.gutter.activeColor),
@@ -635,17 +667,22 @@ const hostConfig = {
       blur: () => {
         if (type !== "input") return;
         const b = instance.bridge;
-        b.push(instance.view, { op: "focus", id: null });
+        b.push(instance.view, { op: "blur", id: instance.id });
         b.flush();
       },
-      scrollTo: (offset: number, smooth = false) => {
+      scrollTo: (offset: number, smooth = false, reveal = false, axis: ScrollAxis = "y") => {
         const b = instance.bridge;
-        b.push(instance.view, { op: "scrollTo", id: instance.id, offset, smooth });
+        b.push(instance.view, { op: "scrollTo", id: instance.id, offset, smooth, reveal, axis });
         b.flush();
       },
-      scrollIntoView: (smooth = false) => {
+      scrollBy: (delta: number, reveal = false, axis: ScrollAxis = "y") => {
         const b = instance.bridge;
-        b.push(instance.view, { op: "scrollIntoView", id: instance.id, smooth });
+        b.push(instance.view, { op: "scrollBy", id: instance.id, delta, reveal, axis });
+        b.flush();
+      },
+      scrollIntoView: (smooth = false, reveal = false) => {
+        const b = instance.bridge;
+        b.push(instance.view, { op: "scrollIntoView", id: instance.id, smooth, reveal });
         b.flush();
       },
       splice: (start: number, end: number, text: string) => {

@@ -2,7 +2,7 @@ use std::io;
 
 use super::{Engine, EngineEvent};
 use crate::surfaces::Rect;
-use crate::terminal::{Mouse, MouseKind};
+use crate::input::{Mouse, MouseKind};
 use crate::tree::PxRect;
 
 pub(super) fn offset(rect: Rect, abs: PxRect, visible: PxRect) -> Rect {
@@ -30,6 +30,7 @@ impl Engine {
         bgra: &[u8],
         stride: usize,
         damage: Option<&[Rect]>,
+        scroll_tree: Option<std::sync::Arc<crate::surfaces::ScrollTree>>,
     ) -> io::Result<usize> {
         let row_bytes = width as usize * 4;
         if width == 0 || height == 0 || stride < row_bytes || bgra.len() < stride * height as usize {
@@ -46,6 +47,7 @@ impl Engine {
         let changed = crate::profiler::span("surface.convert", || {
             crate::surfaces::write(surface, width, height, damage, bgra, stride)
         });
+        crate::surfaces::set_scroll_tree(surface, scroll_tree);
         if let Some((thread_before, _)) = cpu
             && let Some((thread_after, _)) = crate::profiler::cpu_us()
         {
@@ -55,6 +57,17 @@ impl Engine {
         crate::profiler::count("surface.changed_px", || changed.iter().map(|r| r.area()).sum());
         self.damage_surface_views(surface, &changed);
         Ok(row_bytes * height as usize)
+    }
+
+    pub fn surface_draw_size(&self, surface: u32) -> Option<(u32, u32)> {
+        self.comp
+            .active_views()
+            .into_iter()
+            .flat_map(|view| self.comp.views[view].tree.surface_rects(surface))
+            .filter(|(_, visible)| visible.w > 0.0 && visible.h > 0.0)
+            .map(|(abs, _)| (abs.w.round() as u32, abs.h.round() as u32))
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
     }
 
     pub fn delete_surface(&mut self, surface: u32) -> io::Result<()> {
@@ -110,6 +123,10 @@ impl Engine {
         if self.drag.is_some() {
             return false;
         }
+        let (mouse, point) = match mouse.kind {
+            MouseKind::Cancel => (Mouse { kind: MouseKind::Up, x: -1, y: -1, ..mouse }, (-1.0, -1.0)),
+            _ => (mouse, point),
+        };
         let target = match mouse.kind {
             MouseKind::Down => {
                 let view = self.comp.view_at(point.0);
@@ -128,6 +145,8 @@ impl Engine {
                 None => {
                     let view = self.comp.view_at(point.0);
                     let local = self.comp.to_local(view, point);
+                    self.track_bar_hover(view, local);
+                    self.track_hover(view, local);
                     self.update_hover_target(view, local, out);
                     let Some(node) = self.comp.views[view].tree.hit_pointer(local.0, local.1)
                     else {

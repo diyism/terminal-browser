@@ -1,7 +1,7 @@
 use std::io;
 
 use super::{ChangeSource, Engine, EngineEvent};
-use crate::terminal::{KeyEvent, KeyKind};
+use crate::input::{KeyEvent, KeyKind};
 use crate::text_input::InputReply;
 
 fn key_label(key: &KeyEvent) -> String {
@@ -16,41 +16,41 @@ fn key_label(key: &KeyEvent) -> String {
         label.push_str("cmd+");
     }
     let name = match key.key {
-        crate::terminal::Key::Char(c) => {
+        crate::input::Key::Char(c) => {
             if key.mods.shift {
                 label.push_str("shift+");
             }
             label.push(c);
             return label;
         }
-        crate::terminal::Key::Up => "up",
-        crate::terminal::Key::Down => "down",
-        crate::terminal::Key::Left => "left",
-        crate::terminal::Key::Right => "right",
-        crate::terminal::Key::Home => "home",
-        crate::terminal::Key::End => "end",
-        crate::terminal::Key::Insert => "insert",
-        crate::terminal::Key::PageUp => "pageup",
-        crate::terminal::Key::PageDown => "pagedown",
-        crate::terminal::Key::Function(number) => {
+        crate::input::Key::Up => "up",
+        crate::input::Key::Down => "down",
+        crate::input::Key::Left => "left",
+        crate::input::Key::Right => "right",
+        crate::input::Key::Home => "home",
+        crate::input::Key::End => "end",
+        crate::input::Key::Insert => "insert",
+        crate::input::Key::PageUp => "pageup",
+        crate::input::Key::PageDown => "pagedown",
+        crate::input::Key::Function(number) => {
             label.push('f');
             label.push_str(&number.to_string());
             return label;
         }
-        crate::terminal::Key::LeftShift => "leftshift",
-        crate::terminal::Key::LeftControl => "leftcontrol",
-        crate::terminal::Key::LeftAlt => "leftalt",
-        crate::terminal::Key::LeftSuper => "leftsuper",
-        crate::terminal::Key::RightShift => "rightshift",
-        crate::terminal::Key::RightControl => "rightcontrol",
-        crate::terminal::Key::RightAlt => "rightalt",
-        crate::terminal::Key::RightSuper => "rightsuper",
-        crate::terminal::Key::Enter => "enter",
-        crate::terminal::Key::Backspace => "backspace",
-        crate::terminal::Key::Delete => "delete",
-        crate::terminal::Key::Escape => "escape",
-        crate::terminal::Key::Tab => "tab",
-        crate::terminal::Key::Unknown => "unknown",
+        crate::input::Key::LeftShift => "leftshift",
+        crate::input::Key::LeftControl => "leftcontrol",
+        crate::input::Key::LeftAlt => "leftalt",
+        crate::input::Key::LeftSuper => "leftsuper",
+        crate::input::Key::RightShift => "rightshift",
+        crate::input::Key::RightControl => "rightcontrol",
+        crate::input::Key::RightAlt => "rightalt",
+        crate::input::Key::RightSuper => "rightsuper",
+        crate::input::Key::Enter => "enter",
+        crate::input::Key::Backspace => "backspace",
+        crate::input::Key::Delete => "delete",
+        crate::input::Key::Escape => "escape",
+        crate::input::Key::Tab => "tab",
+        crate::input::Key::Unknown => "unknown",
     };
     if key.mods.shift {
         label.push_str("shift+");
@@ -60,7 +60,7 @@ fn key_label(key: &KeyEvent) -> String {
 }
 
 fn is_plain_enter(key: &KeyEvent) -> bool {
-    key.key == crate::terminal::Key::Enter
+    key.key == crate::input::Key::Enter
         && !key.mods.shift
         && !key.mods.ctrl
         && !key.mods.alt
@@ -68,12 +68,48 @@ fn is_plain_enter(key: &KeyEvent) -> bool {
 }
 
 fn capture_matches(name: &str, key: &KeyEvent) -> bool {
-    use crate::terminal::Key;
-    if key.mods.shift || key.mods.alt || key.mods.ctrl || key.mods.sup {
-        return false;
+    let mut mods = crate::input::Mods::default();
+    let mut rest = name;
+    loop {
+        if let Some(tail) = rest.strip_prefix("ctrl+") {
+            mods.ctrl = true;
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("alt+") {
+            mods.alt = true;
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("shift+") {
+            mods.shift = true;
+            rest = tail;
+        } else if let Some(tail) = rest
+            .strip_prefix("super+")
+            .or_else(|| rest.strip_prefix("cmd+"))
+        {
+            mods.sup = true;
+            rest = tail;
+        } else {
+            break;
+        }
     }
+    if mods == key.mods {
+        return key_matches(rest, key);
+    }
+    let shifted = crate::input::Mods {
+        shift: true,
+        ..Default::default()
+    };
+    mods == crate::input::Mods::default()
+        && key.mods == shifted
+        && rest.chars().count() == 1
+        && key.text.as_deref() == Some(rest)
+}
+
+fn key_matches(name: &str, key: &KeyEvent) -> bool {
+    use crate::input::Key;
     match key.key {
-        Key::Char(c) => name.chars().eq(std::iter::once(c)),
+        Key::Char(c) => {
+            name.chars().eq(std::iter::once(c))
+                || (key.mods.shift && name.chars().eq(c.to_lowercase()))
+        }
         Key::Up => name == "up",
         Key::Down => name == "down",
         Key::Left => name == "left",
@@ -118,7 +154,7 @@ impl Engine {
             });
             return Ok(());
         }
-        if key.key == crate::terminal::Key::Escape {
+        if key.key == crate::input::Key::Escape {
             if self.menu.is_open() {
                 self.close_menu();
                 return Ok(());
@@ -135,7 +171,7 @@ impl Engine {
             });
             return Ok(());
         }
-        let focused = self.focused().and_then(|(view, id)| {
+        let focused = self.live_focus().and_then(|(view, id)| {
             self.comp.views[view]
                 .tree
                 .input_meta(id)
@@ -156,7 +192,7 @@ impl Engine {
                     .input_mut(focus)
                     .expect("checked above");
                 let typed = (key.text.is_some()
-                    || matches!(key.key, crate::terminal::Key::Char(_)))
+                    || matches!(key.key, crate::input::Key::Char(_)))
                     && !key.mods.ctrl
                     && !key.mods.sup
                     && !key.mods.alt;
@@ -175,6 +211,7 @@ impl Engine {
                         });
                     }
                 } else {
+                    self.clear_doc_selections(None);
                     self.finish_reply(view, focus, reply, source, out)?;
                 }
             }
@@ -188,5 +225,102 @@ impl Engine {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_matches;
+    use crate::input::{Key, KeyEvent, Mods};
+
+    fn key(key: Key, mods: Mods, text: Option<&str>) -> KeyEvent {
+        KeyEvent {
+            key,
+            mods,
+            text: text.map(str::to_string),
+            ..KeyEvent::plain(key)
+        }
+    }
+
+    const SHIFT: Mods = Mods {
+        shift: true,
+        alt: false,
+        ctrl: false,
+        sup: false,
+    };
+    const CTRL: Mods = Mods {
+        shift: false,
+        alt: false,
+        ctrl: true,
+        sup: false,
+    };
+    const SUPER: Mods = Mods {
+        shift: false,
+        alt: false,
+        ctrl: false,
+        sup: true,
+    };
+
+    #[test]
+    fn bare_names_match_unmodified_keys_only() {
+        assert!(capture_matches("a", &KeyEvent::plain(Key::Char('a'))));
+        assert!(capture_matches("enter", &KeyEvent::plain(Key::Enter)));
+        assert!(!capture_matches("a", &key(Key::Char('a'), SUPER, None)));
+        assert!(!capture_matches(
+            "a",
+            &key(Key::Char('a'), SHIFT, Some("A"))
+        ));
+        assert!(!capture_matches("enter", &key(Key::Enter, SHIFT, None)));
+    }
+
+    #[test]
+    fn chords_match_their_exact_modifiers() {
+        let shift_v = key(Key::Char('v'), SHIFT, Some("V"));
+        assert!(capture_matches("shift+v", &shift_v));
+        assert!(capture_matches("ctrl+r", &key(Key::Char('r'), CTRL, None)));
+        assert!(capture_matches(
+            "shift+enter",
+            &key(Key::Enter, SHIFT, None)
+        ));
+        assert!(capture_matches("ctrl++", &key(Key::Char('+'), CTRL, None)));
+        assert!(!capture_matches(
+            "ctrl+r",
+            &key(
+                Key::Char('r'),
+                Mods {
+                    ctrl: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+                None
+            )
+        ));
+        assert!(!capture_matches(
+            "shift+v",
+            &KeyEvent::plain(Key::Char('v'))
+        ));
+    }
+
+    #[test]
+    fn bare_characters_match_the_text_shift_produces() {
+        assert!(capture_matches("V", &KeyEvent::plain(Key::Char('V'))));
+        assert!(capture_matches("V", &key(Key::Char('v'), SHIFT, Some("V"))));
+        assert!(capture_matches(":", &key(Key::Char(';'), SHIFT, Some(":"))));
+        assert!(capture_matches(
+            "shift+v",
+            &key(Key::Char('V'), SHIFT, Some("V"))
+        ));
+        assert!(!capture_matches(
+            "V",
+            &key(
+                Key::Char('v'),
+                Mods {
+                    shift: true,
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                Some("V")
+            )
+        ));
     }
 }

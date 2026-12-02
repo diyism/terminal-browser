@@ -9,4 +9,4 @@ export { cannotOpenPanes, checkTerminal, detect } from "./detect";
 export type { GraphicsSupport } from "./graphics";
 export type { Instance } from "../instances";
 export { findOwner, listInstances, PROTOCOL as EMBED_PROTOCOL } from "../instances";
-export { probeGraphics, unsupportedGraphicsMessage, SKIP_ENV as GRAPHICS_SKIP_ENV } from "./graphics";
+export { probeGraphics, SKIP_ENV as GRAPHICS_SKIP_ENV, RENDERER_ENV } from "./graphics";

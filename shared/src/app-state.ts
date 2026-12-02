@@ -19,11 +19,11 @@ function setAppState(key: string, value: string): void {
 }
 
 export function lastUrl(): string | null {
-  return getAppState("last-url");
+ return getAppState("last-url");
 }
 
 export function setLastUrl(url: string): void {
-  setAppState("last-url", url);
+ setAppState("last-url", url);
 }
 
 export function anonymousId(): string {

@@ -1,7 +1,12 @@
 import { BrowserWindow, screen } from "electron";
-import type { EngineKeyEvent, PastedImage, PointerEvent, Surface, WheelEvent } from "../react";
-import { allowClipboardRead, onDownloadFor, routeThroughProxy } from "./browser-session";
-import type { DownloadProgress } from "./browser-session";
+import type { EngineKeyEvent, PastedImage, PointerEvent, PointerShape, Surface, WheelEvent } from "../react";
+import {
+  allowClipboardRead,
+  onDownloadFor,
+  onPermissionFor,
+  routeThroughProxy,
+} from "./browser-session";
+import type { DownloadProgress, PermissionCheck, PermissionGate, PermissionRequest, ProxySetting } from "./browser-session";
 import { cursorShapeFor } from "./cursor";
 import { DevtoolsWindow } from "./devtools";
 import { FaviconCache } from "./favicon";
@@ -12,7 +17,7 @@ import { offscreenPreferences } from "./offscreen";
 import { BitmapPresenter, presentPaint } from "./paint";
 import { PopupWindow } from "./popup";
 import { prepareSession } from "./session";
-import { cssSize, initialWebViewState } from "./types";
+import { colorSchemeFor, cssSize, initialWebViewState } from "./types";
 import type { DevtoolsDock, SurfaceLayout, WebViewState } from "./types";
 import { scaleZoom, stepZoom } from "./zoom";
 import type { ZoomDirection } from "./zoom";
@@ -73,7 +78,7 @@ export interface HostOptions {
   url: string;
   background: string;
   clipboardRead: boolean;
-  proxy: string | null;
+  proxy: ProxySetting | null;
   browserWindowOptions: BrowserWindowOptions;
 }
 
@@ -108,11 +113,12 @@ export class PageHost {
   private readonly bitmaps: BitmapPresenter;
   private lastFrameSize: { width: number; height: number } | null = null;
   onFrameSubmitted: (() => void) | null = null;
-  cursorShape = "default";
+  cursorShape: PointerShape = "default";
   onCursorChange: ((shape: string) => void) | null = null;
   onOpenWindow: OpenWindowPolicy | null = null;
   onQuit: (() => void) | null = null;
   onDownload: ((progress: DownloadProgress) => void) | null = null;
+  onPermission: PermissionGate | null = null;
   private readonly popups: PopupWindow[] = [];
   onPopupChange: (() => void) | null = null;
   get popup(): PopupWindow | null {
@@ -147,9 +153,11 @@ export class PageHost {
       windowOptions(this.browserWindowOptions, size, offscreenPreferences(this.renderScale)),
     );
     prepareSession(this.window.webContents.session);
-    if (options.proxy) void routeThroughProxy(this.window.webContents.session, options.proxy);
+    const proxied = options.proxy ? routeThroughProxy(this.window.webContents.session, options.proxy) : null;
+    if (options.proxy) this.window.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     if (this.clipboardRead) allowClipboardRead(this.window.webContents);
     onDownloadFor(this.window.webContents, (progress) => this.onDownload?.(progress));
+    this.gatePermissions(this.window.webContents);
     this.input = new PageInput({
       contents: () => this.window.webContents,
       scale: () => this.layout.scale,
@@ -217,6 +225,12 @@ export class PageHost {
     this.window.webContents.on("page-title-updated", (_event, title) => {
       this.updateState({ title });
     });
+    this.window.webContents.on("audio-state-changed", (event) => {
+      this.updateState({ audible: event.audible });
+    });
+    this.window.webContents.on("media-capture-changed", (_event, capturing) => {
+      this.updateState({ capturing });
+    });
     this.window.webContents.on("cursor-changed", (_event, type) => {
       const shape = cursorShapeFor(type);
       if (shape === this.cursorShape) return;
@@ -235,12 +249,26 @@ export class PageHost {
       this.handleWindowOpen(details, this.window.webContents),
     );
     this.window.webContents.on("did-create-window", (child) => this.adoptPopup(child));
-    void this.window.loadURL(options.url);
+    this.window.webContents.on("devtools-closed", () => {
+      void this.emulateColorScheme().catch(() => {});
+    });
+    if (proxied) {
+      void proxied.catch(() => {}).then(() => {
+        if (!this.window.isDestroyed()) void this.window.loadURL(options.url);
+      });
+    }
+    else void this.window.loadURL(options.url);
     this.onState(this.state);
   }
 
   get webContents(): Electron.WebContents {
     return this.window.webContents;
+  }
+
+  setAudioMuted(muted: boolean) {
+    if (this.stopped) return;
+    this.window.webContents.setAudioMuted(muted);
+    this.updateState({ muted });
   }
 
   resize(layout: SurfaceLayout, options?: { keepFrame?: boolean }) {
@@ -313,16 +341,14 @@ export class PageHost {
 
   async setBackground(background: string): Promise<void> {
     this.background = background;
+    this.devtools?.setColorScheme(colorSchemeFor(background));
     await this.emulateColorScheme();
   }
 
   private async emulateColorScheme(): Promise<void> {
     if (!this.cdpAttached) return;
-    const n = parseInt(this.background.slice(1), 16);
-    const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    const dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
     await this.cdp("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }],
+      features: [{ name: "prefers-color-scheme", value: colorSchemeFor(this.background) }],
     });
   }
 
@@ -580,8 +606,17 @@ export class PageHost {
     };
   }
 
+  private gatePermissions(contents: Electron.WebContents) {
+    onPermissionFor(contents, {
+      request: (request: PermissionRequest) =>
+        this.onPermission ? this.onPermission.request(request) : Promise.resolve(false),
+      check: (check: PermissionCheck) => this.onPermission?.check(check) ?? false,
+    });
+  }
+
   private adoptPopup(child: Electron.BrowserWindow) {
     if (this.clipboardRead) allowClipboardRead(child.webContents);
+    this.gatePermissions(child.webContents);
     const size = this.pendingPopupSize ?? { width: 480, height: 360 };
     this.pendingPopupSize = null;
     child.webContents.on("did-create-window", (grandchild) => this.adoptPopup(grandchild));

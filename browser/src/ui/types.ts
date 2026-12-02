@@ -2,19 +2,35 @@ import type { RefObject } from "react";
 import type {
   DownloadProgress,
   DragEvent,
+  MediaCapture,
   OpenWindowDecision,
+  PermissionCheck,
+  PermissionCheckAnswer,
+  PermissionRequest,
   PointerEvent,
   WebViewHandle,
   WebViewState,
+  ZoomDirection,
 } from "@zenbu-labs/pixel";
 import type { RecordActions } from "../record/types";
+import type { ImportFailure } from "../import";
+import type { BrowsingDataKind } from "../session/browsing-data";
+import type { IconName } from "./icons";
 
 export interface ToastView {
   text: string;
   detail?: string;
   failed: boolean;
   alert: boolean;
+  sticky: boolean;
   action?: { label: string; run(): void };
+}
+
+export type PermissionDecision = "allow" | "block" | "dismiss";
+
+export interface PermissionPromptView {
+  host: string | null;
+  items: { icon: IconName; label: string }[];
 }
 
 export interface PaletteView {
@@ -29,14 +45,20 @@ export type NewTabSuggestion =
 export interface NewTabView {
   suggestions: NewTabSuggestion[];
   index: number;
+  noTabs: boolean;
 }
 
 export interface TabRow {
   id: number;
   title: string;
+  renamed: boolean;
+  renaming: boolean;
   favicon: string | null;
   active: boolean;
   agentControlled: boolean;
+  audible: boolean;
+  muted: boolean;
+  capturing: MediaCapture;
 }
 
 export interface DownloadView {
@@ -45,21 +67,31 @@ export interface DownloadView {
   state: "progressing" | "done" | "failed";
 }
 
-export type PageMenuIcon =
-  | { kind: "path"; d: string; tint?: "red"; weight?: number }
-  | { kind: "image"; src: string };
-
 export interface PageMenuItem {
   id: string;
   label: string;
   enabled: boolean;
   shortcut: string;
-  icon?: PageMenuIcon;
+}
+
+export interface ClearDataView {
+  checked: BrowsingDataKind[];
+  clearing: boolean;
+}
+
+export interface ImportView {
+  browsers: SettingChoiceView[];
+  browser: string | null;
+  profiles: SettingChoiceView[];
+  profile: string | null;
+  importing: boolean;
+  failure: { kind: ImportFailure | "unknown"; detail: string } | null;
 }
 
 export interface PageMenuView {
   x: number;
   y: number;
+  zoom?: { percent: number; shortcut: string };
   items: PageMenuItem[];
 }
 
@@ -92,7 +124,7 @@ export type SettingRow = {
 } & (
   | { kind: "string"; value: string }
   | { kind: "toggle"; value: string; inverted: boolean }
-  | { kind: "choice"; value: string; choices: SettingChoiceView[]; custom: boolean }
+  | { kind: "choice"; value: string; choices: SettingChoiceView[]; custom: boolean; unit: string | null }
 );
 
 export interface SettingsView {
@@ -142,8 +174,12 @@ export interface ChromeActions {
   paletteClose(): void;
   tabSwitch(id: number): void;
   tabClose(id: number): void;
+  tabMove(id: number, index: number): void;
   tabNew(): void;
   tabMenu(): void;
+  tabMute(id: number): void;
+  tabContextMenu(id: number, x: number, y: number): void;
+  tabRenameSubmit(id: number, title: string): void;
   grab(): void;
   newTabQuery(text: string): void;
   newTabSubmit(text: string): void;
@@ -154,6 +190,17 @@ export interface ChromeActions {
   devtoolsDividerHover(hovering: boolean): void;
   pageMenuAction(id: string): void;
   pageMenuClose(): void;
+  pageMenuZoom(direction: ZoomDirection): void;
+  permissionDecide(decision: PermissionDecision): void;
+  toastDismiss(): void;
+  clearDataToggle(kind: BrowsingDataKind): void;
+  clearDataConfirm(): void;
+  clearDataCancel(): void;
+  importPickBrowser(id: string): void;
+  importPickProfile(id: string): void;
+  importConfirm(): void;
+  importCancel(): void;
+  importOpenPrivacySettings(): void;
   settings: SettingsActions;
   profileStop(): void;
   record: RecordActions;
@@ -174,6 +221,9 @@ export interface ChromeLayout {
     dock: "bottom" | "right";
   } | null;
   rem: number;
+  frame: number;
+  stroke: number;
+  radius: number;
 }
 
 export interface TabView {
@@ -186,6 +236,7 @@ export interface TabView {
   proxy: string | null;
   preload: string | null;
   clipboardRead: boolean;
+  transparent: boolean;
 }
 
 export interface TabActions {
@@ -194,6 +245,8 @@ export interface TabActions {
   contextMenu(id: number, params: Electron.ContextMenuParams): void;
   download(progress: DownloadProgress): void;
   pointer(id: number, event: PointerEvent): void;
+  permissionRequest(id: number, request: PermissionRequest): Promise<boolean>;
+  permissionCheck(check: PermissionCheck): PermissionCheckAnswer;
 }
 
 export interface DevtoolsView {

@@ -1,8 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import net from "node:net";
 import path from "node:path";
 
-import { app, clipboard, screen } from "electron";
+import { app, clipboard, ipcMain, screen } from "electron";
 import { createRoot } from "@zenbu-labs/pixel";
 import type {
   DevtoolsDock,
@@ -112,21 +114,39 @@ export interface SessionHandle {
   showsStartPage(): boolean;
 }
 
+const dialogSessions = new Set<Session>();
+
 export function createSession(ctx: SessionContext): SessionHandle {
   const session = new Session(ctx);
+ dialogSessions.add(session);
+ registerDialogHandlers();
   const ready = session.start().catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
     session.shutdown(1);
   });
   return {
     ready,
-    close: (code = 0) => session.shutdown(code),
+    close: (code = 0) => { dialogSessions.delete(session); session.shutdown(code); },
     nudgeResize: () => session.nudgeResize(),
     pageContext: () => session.pageContext(),
     showsStartPage: () => session.showsStartPage(),
   };
 }
 
+
+let dialogHandlersRegistered = false;
+function dialogSessionForSender(contentsId: number): Session | null {
+ for (const session of dialogSessions) { if (session.hasWebContents(contentsId)) return session; }
+ const all = Array.from(dialogSessions);
+ return all.length ? all[all.length - 1] : null;
+}
+function registerDialogHandlers(): void {
+ if (dialogHandlersRegistered) return;
+ dialogHandlersRegistered = true;
+ ipcMain.on("termb-sync-alert", (event, message) => { dialogSessionForSender(event.sender.id)?.runPaneDialog("alert", String(message ?? "")); event.returnValue = undefined; });
+ ipcMain.on("termb-sync-confirm", (event, message) => { event.returnValue = dialogSessionForSender(event.sender.id)?.runPaneDialog("confirm", String(message ?? "")) === true; });
+ ipcMain.on("termb-sync-prompt", (event, message, defaultValue) => { const value = dialogSessionForSender(event.sender.id)?.runPaneDialog("prompt", String(message ?? ""), String(defaultValue ?? "")); event.returnValue = typeof value === "string" ? value : null; });
+}
 
 const FONT_FILE = path.join("fonts", "JetBrainsMono-Regular.ttf");
 
@@ -459,7 +479,36 @@ class Session {
     this.root?.nudgeResize();
   }
 
-  private launchApp(app: RegisteredApp) {
+  hasWebContents(contentsId: number): boolean {
+ return this.tabs.all().some((tab) => tab.ref.current?.webContents.id === contentsId);
+ }
+
+ runPaneDialog(kind: "alert" | "confirm" | "prompt", message: string, defaultValue = ""): unknown {
+ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "termb-dialog-"));
+ const requestFile = path.join(dir, "request.json");
+ const resultFile = path.join(dir, "result.json");
+ try {
+ fs.writeFileSync(requestFile, JSON.stringify({ kind, message, defaultValue }));
+ const env: NodeJS.ProcessEnv = { ...process.env, ...this.ctx.env };
+ const tty = this.ctx.tty ?? process.env.PIXEL_TTY;
+ if (tty) env.PIXEL_TTY = tty;
+ const distRoot = process.env.TERMINAL_BROWSER_DIST_ROOT;
+ const command = distRoot ? path.join(distRoot, "bin", "terminal-browser") : process.execPath;
+ const args = distRoot ? ["__dialog", requestFile, resultFile] : [path.resolve(__dirname, "..", "..", "..", "cli", "dist", "main.js"), "__dialog", requestFile, resultFile];
+ if (!distRoot) env.ELECTRON_RUN_AS_NODE = "1";
+ const run = spawnSync(command, args, { env, encoding: "utf8", timeout: 310000 });
+ if (run.error) throw run.error;
+ const parsed = JSON.parse(fs.readFileSync(resultFile, "utf8")) as { value?: unknown; error?: string };
+ if (parsed.error) throw new Error(parsed.error);
+ return parsed.value;
+ } catch {
+ return kind === "confirm" ? false : kind === "prompt" ? null : undefined;
+ } finally {
+ try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+ }
+ }
+
+ private launchApp(app: RegisteredApp) {
     const env = { ...this.ctx.env };
     if (this.registry) env.TERMINAL_BROWSER_INTEROP_TARGET = this.registry.socketPath;
     const tty = this.ctx.tty ?? process.env.PIXEL_TTY;

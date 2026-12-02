@@ -81,27 +81,30 @@ const COPY_ON_SELECT_WATCHER = `;(() => {
   });
 })();`;
 
+const DIALOG_SHIM = '(() => { if (window.__termbDialogShimInstalled) return; window.__termbDialogShimInstalled = true; const bridge = window.termbSyncDialog; window.alert = (message) => { if (bridge) bridge.alert(String(message ?? "")); }; window.confirm = (message) => bridge ? bridge.confirm(String(message ?? "")) === true : false; window.prompt = (message, def) => bridge ? bridge.prompt(String(message ?? ""), String(def ?? "")) : null; })();';
+
 let preloadFile: string | null = null;
 export function reactGrabPreloadPath(copyOnSelect = false): string {
-  if (!preloadFile) {
-    const early = `window.__REACT_GRAB_DISABLED__ = true;\n${reactGrabLibrary()}`;
-    const copyOnSelectInjection = copyOnSelect
-      ? `
-  webFrame.setIsolatedWorldInfo(${COPY_ON_SELECT_WORLD_ID}, { name: ${JSON.stringify(COPY_ON_SELECT_WORLD)} });
-  void webFrame.executeJavaScriptInIsolatedWorld(${COPY_ON_SELECT_WORLD_ID}, [{ code: ${JSON.stringify(COPY_ON_SELECT_WATCHER)} }]);`
-      : "";
-    preloadFile = path.join(app.getPath("userData"), "terminal-browser-react-grab-preload.js");
-    fs.writeFileSync(
-      preloadFile,
-      `if (process.isMainFrame) {
-  const { webFrame } = require("electron");
-  void webFrame.executeJavaScript(${JSON.stringify(early)});${copyOnSelectInjection}
+ if (!preloadFile) {
+ const early = "window.REACT_GRAB_DISABLED = true;" + String.fromCharCode(10) + reactGrabLibrary();
+ const lines: string[] = [
+ "if (process.isMainFrame) {",
+' const { contextBridge, ipcRenderer, webFrame } = require("electron");',
+' contextBridge.exposeInMainWorld("termbSyncDialog", { alert: (message) => ipcRenderer.sendSync("termb-sync-alert", String(message ?? "")), confirm: (message) => ipcRenderer.sendSync("termb-sync-confirm", String(message ?? "")), prompt: (message, def) => ipcRenderer.sendSync("termb-sync-prompt", String(message ?? ""), String(def ?? "")) });',
+ " void webFrame.executeJavaScript(" + JSON.stringify(early) + ");",
+ " void webFrame.executeJavaScript(" + JSON.stringify(DIALOG_SHIM) + ");",
+ ];
+ if (copyOnSelect) {
+ lines.push(" webFrame.setIsolatedWorldInfo(" + COPY_ON_SELECT_WORLD_ID + ", { name: " + JSON.stringify(COPY_ON_SELECT_WORLD) + " });");
+ lines.push(" void webFrame.executeJavaScriptInIsolatedWorld(" + COPY_ON_SELECT_WORLD_ID + ", [{ code: " + JSON.stringify(COPY_ON_SELECT_WATCHER) + " }]);");
+ }
+ lines.push("}");
+ preloadFile = path.join(app.getPath("userData"), "terminal-browser-react-grab-preload.js");
+ fs.writeFileSync(preloadFile, lines.join(String.fromCharCode(10)) + String.fromCharCode(10));
+ }
+ return preloadFile;
 }
-`,
-    );
-  }
-  return preloadFile;
-}
+
 
 export class CopyOnSelect {
   private listening = false;

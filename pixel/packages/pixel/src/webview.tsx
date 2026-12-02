@@ -406,7 +406,7 @@ export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(
       case "copy":
         return registry.root.setClipboard(current.selectionText);
       case "paste":
-        return clipboard.readText().then((text) => host.paste(text));
+        return host.paste(clipboard.readText());
       case "open-link":
         return host.navigate(current.linkURL);
       case "copy-link":

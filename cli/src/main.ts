@@ -684,6 +684,107 @@ function helpCommand(topic: string | undefined): number {
   return 0;
 }
 
+type DialogKind = "alert" | "confirm" | "prompt";
+interface DialogRequest { kind: DialogKind; message: string; defaultValue?: string; }
+interface DialogResult { done: true; value?: unknown; error?: string; }
+function dialogRunner(): string[] { return DIST_ROOT ? [path.join(DIST_ROOT, "bin", "terminal-browser")] : [process.execPath, path.resolve(__dirname, "main.js")]; }
+function writeDialogResult(file: string, result: DialogResult): void { const tmp = file + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(result)); fs.renameSync(tmp, file); }
+function dialogError(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+async function dialogCommand(args: string[]): Promise<number> {
+ const requestFile = args[0];
+ const resultFile = args[1];
+ if (!requestFile || !resultFile) return 1;
+ try {
+ const check = await currentTerminal();
+ const terminal = check.terminal;
+ if (!terminal || !terminal.split) throw new Error("terminal split is unavailable");
+ const tty = process.env.PIXEL_TTY ?? ownTtyPath() ?? callerTty().path;
+ const from = await terminal.getCurrentPane?.({ tty, cwd: process.cwd() });
+ if (!from) throw new Error("could not work out which pane you are in");
+ await terminal.split({ from, direction: "right", command: dialogRunner().concat(["__dialog-helper", requestFile, resultFile]), size: 0.4, tty });
+ const deadline = Date.now() + 300000;
+ while (Date.now() < deadline) {
+ try {
+ const result = JSON.parse(fs.readFileSync(resultFile, "utf8")) as DialogResult;
+ if (result.done) { return result.error ? 1 : 0; }
+ } catch {}
+ await sleep(50);
+ }
+ throw new Error("dialog timed out");
+ } catch (error) {
+ try { writeDialogResult(resultFile, { done: true, error: dialogError(error) }); } catch {}
+ return 1;
+ }
+}
+async function dialogHelperCommand(args: string[]): Promise<number> {
+ const requestFile = args[0];
+ const resultFile = args[1];
+ if (!requestFile || !resultFile) return 1;
+ let request: DialogRequest;
+ try { request = JSON.parse(fs.readFileSync(requestFile, "utf8")) as DialogRequest; } catch (error) { writeDialogResult(resultFile, { done: true, error: dialogError(error) }); return 1; }
+ if (!process.stdin.isTTY || !process.stdout.isTTY) { writeDialogResult(resultFile, { done: true, error: "dialog helper needs a tty" }); return 1; }
+ const value = await runDialogTui(request);
+ writeDialogResult(resultFile, { done: true, value });
+ return 0;
+}
+function runDialogTui(request: DialogRequest): Promise<unknown> {
+ return new Promise((resolve) => {
+ const stdin = process.stdin;
+ const stdout = process.stdout;
+ const esc = String.fromCharCode(27);
+ const lineBreak = String.fromCharCode(10);
+ let text = request.defaultValue ?? "";
+ let cursor = text.length;
+ let selected = 0;
+ let finished = false;
+ const cleanup = () => { try { stdin.setRawMode(false); } catch {} stdin.pause(); stdout.write(esc + "[?25h" + esc + "[?1049l"); };
+ const finish = (value: unknown) => { if (finished) return; finished = true; cleanup(); resolve(value); };
+ const render = () => {
+ const lines: string[] = ["terminal-browser", "", request.message, ""];
+ if (request.kind === "alert") { lines.push("[OK]"); lines.push("Enter: OK"); }
+ else if (request.kind === "confirm") { lines.push((selected === 0 ? "[OK]" : " OK ") + " " + (selected === 1 ? "[Cancel]" : " Cancel ")); lines.push("Left/Right: choose Enter: confirm Esc: cancel"); }
+ else { lines.push("> " + text); lines.push("Enter: OK Esc: cancel"); }
+ stdout.write(esc + "[H" + esc + "[2J" + lines.join(lineBreak));
+ };
+ const onData = (chunk: string) => {
+ const first = chunk.charCodeAt(0);
+ if (chunk.length >= 3 && first === 27 && chunk.charAt(1) === "[") {
+ const final = chunk.charAt(2);
+ if (final === "C" || final === "D") { if (request.kind === "confirm") selected = selected === 0 ? 1 : 0; else if (request.kind === "prompt") cursor = final === "C" ? Math.min(text.length, cursor + 1) : Math.max(0, cursor - 1); }
+ else if (final === "H") cursor = 0;
+ else if (final === "F") cursor = text.length;
+ render(); return;
+ }
+ for (let i = 0; i < chunk.length; i += 1) {
+ const ch = chunk.charAt(i);
+ const code = chunk.charCodeAt(i);
+ if (code === 3 || code === 27) { finish(request.kind === "confirm" ? false : request.kind === "prompt" ? null : undefined); return; }
+ if (code === 13 || code === 10) { finish(request.kind === "confirm" ? selected === 0 : request.kind === "prompt" ? text : undefined); return; }
+ if (request.kind === "alert" && ch === " ") { finish(undefined); return; }
+ if (request.kind === "confirm") {
+ if (ch === "y" || ch === "Y") { finish(true); return; }
+ if (ch === "n" || ch === "N") { finish(false); return; }
+ if (code === 9) selected = selected === 0 ? 1 : 0;
+ else if (ch === " ") { finish(selected === 0); return; }
+ }
+ if (request.kind === "prompt") {
+ if (code === 127 || code === 8) { if (cursor > 0) { text = text.slice(0, cursor - 1) + text.slice(cursor); cursor -= 1; } }
+ else if (code === 1) cursor = 0;
+ else if (code === 5) cursor = text.length;
+ else if (code >= 32) { text = text.slice(0, cursor) + ch + text.slice(cursor); cursor += 1; }
+ }
+ }
+ render();
+ };
+ stdin.setRawMode(true);
+ stdin.resume();
+ stdin.setEncoding("utf8");
+ stdin.on("data", onData);
+ stdout.write(esc + "[?1049h" + esc + "[?25l");
+ render();
+ });
+}
+
 async function main(): Promise<number> {
   const [command, ...args] = process.argv.slice(2);
   if (command === "--help" || command === "-h") {
@@ -703,7 +804,9 @@ async function main(): Promise<number> {
     process.stdout.write(commandHelp(command) ?? rootHelp());
     return 0;
   }
-  if (command !== "setup") ensureSetup();
+  if (command === "__dialog") return dialogCommand(args);
+ if (command === "__dialog-helper") return dialogHelperCommand(args);
+ if (command !== "setup") ensureSetup();
   if (command === "open") {
     await openCommand(args);
     return 0;

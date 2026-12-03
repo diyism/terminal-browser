@@ -2080,7 +2080,7 @@ class Session {
     const arg = this.argv.find((argument) => !argument.startsWith("-"));
     if (arg) return normalizeUrl(arg, this.ctx.cwd, this.searchUrl());
  try {
- const last = lastUrl()?.trim();
+ const last = lastUrl(app.getPath("userData"))?.trim();
  if (last && (last.startsWith("http://") || last.startsWith("https://"))) return last;
  } catch { }
  return null;
@@ -2108,7 +2108,7 @@ function flagValue(argv: string[], flag: string): string | null {
 function rememberUrl(url: string) {
  if (!url.startsWith("http://") && !url.startsWith("https://")) return;
  try {
- setLastUrl(url);
+ setLastUrl(url, app.getPath("userData"));
  } catch { }
 }
 

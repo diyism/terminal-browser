@@ -18,12 +18,18 @@ function setAppState(key: string, value: string): void {
     .run(key, value);
 }
 
-export function lastUrl(): string | null {
- return getAppState("last-url");
+function lastUrlKey(profileDir?: string): string {
+ if (!profileDir) return "last-url";
+ const hash = crypto.createHash("sha256").update(profileDir).digest("hex").slice(0, 16);
+ return "last-url:" + hash;
 }
 
-export function setLastUrl(url: string): void {
- setAppState("last-url", url);
+export function lastUrl(profileDir?: string): string | null {
+ return getAppState(lastUrlKey(profileDir));
+}
+
+export function setLastUrl(url: string, profileDir?: string): void {
+ setAppState(lastUrlKey(profileDir), url);
 }
 
 export function anonymousId(): string {

@@ -33,6 +33,9 @@
     export XDG_RUNTIME_DIR="$runtime_dir"
     exec /home/malcolm/.local/share/terminal-browser/app/bin/terminal-browser "$@"
 
+    分开每个目录下termb的user data目录后, 关闭termb后重开时last url也要分user data dir来保存和恢复,
+    原项目去除了该功能, 从旧版又迁移过来
+
 ==================================================================
     
 # terminal-browser
